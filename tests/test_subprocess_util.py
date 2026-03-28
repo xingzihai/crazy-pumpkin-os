@@ -12,7 +12,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from crazypumpkin.framework.paths import WorktreePathError
-from crazypumpkin.framework.subprocess_util import run, run_git
+from crazypumpkin.framework.subprocess_util import GitCommandError, run, run_git
 
 
 def test_run_returns_completed_process():
@@ -134,3 +134,50 @@ def test_run_git_keeps_fresh_lock(tmp_path):
     )
     assert result.returncode == 0
     assert lock.exists()
+
+
+# ── GitCommandError tests ────────────────────────────────────────────
+
+
+def test_run_git_raises_on_nonzero_exit(tmp_path):
+    """run_git() raises GitCommandError when the command exits non-zero."""
+    with pytest.raises(GitCommandError) as exc_info:
+        run_git(
+            [sys.executable, "-c", "import sys; sys.stderr.write('fatal: bad ref\\n'); sys.exit(1)"],
+            cwd=str(tmp_path),
+        )
+    err = exc_info.value
+    assert err.returncode == 1
+    assert "fatal: bad ref" in err.stderr
+    assert "fatal: bad ref" in str(err)
+
+
+def test_git_command_error_exposes_stdout(tmp_path):
+    """GitCommandError captures stdout from the failed command."""
+    with pytest.raises(GitCommandError) as exc_info:
+        run_git(
+            [sys.executable, "-c", "print('partial output'); import sys; sys.exit(2)"],
+            cwd=str(tmp_path),
+        )
+    err = exc_info.value
+    assert err.returncode == 2
+    assert "partial output" in err.stdout
+
+
+def test_git_command_error_includes_stderr_in_message(tmp_path):
+    """The exception message includes stderr text for event payloads."""
+    with pytest.raises(GitCommandError, match="merge conflict"):
+        run_git(
+            [sys.executable, "-c", "import sys; sys.stderr.write('merge conflict\\n'); sys.exit(128)"],
+            cwd=str(tmp_path),
+        )
+
+
+def test_run_git_success_does_not_raise(tmp_path):
+    """run_git() returns normally on exit code 0."""
+    result = run_git(
+        [sys.executable, "-c", "print('ok')"],
+        cwd=str(tmp_path),
+    )
+    assert result.returncode == 0
+    assert result.stdout.strip() == "ok"

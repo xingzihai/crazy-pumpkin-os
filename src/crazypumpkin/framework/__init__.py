@@ -9,12 +9,13 @@ from crazypumpkin.framework.paths import (
 )
 from crazypumpkin.framework.registry import AgentRegistry
 from crazypumpkin.framework.store import Store
-from crazypumpkin.framework.subprocess_util import run_git
+from crazypumpkin.framework.subprocess_util import GitCommandError, run_git
 
 __all__ = [
     "BaseAgent",
     "Config",
     "EventBus",
+    "GitCommandError",
     "AgentRegistry",
     "Store",
     "WorktreePathError",
