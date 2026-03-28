@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 import re
 from dataclasses import dataclass, field
@@ -8,6 +9,8 @@ from typing import Any
 import yaml
 
 from .paths import get_project_root, resolve_path
+
+logger = logging.getLogger("crazypumpkin.config")
 
 
 def _expand_vars(value: Any) -> Any:
@@ -36,6 +39,17 @@ class Config:
     notifications: dict[str, Any] = field(default_factory=dict)
     dashboard: dict[str, Any] = field(default_factory=dict)
     voice: dict[str, Any] = field(default_factory=dict)
+    routing: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def priority_products(self) -> list[str]:
+        """Return the list of priority product names from routing config."""
+        return self.routing.get("priority_products", [])
+
+    @property
+    def blocked_products(self) -> list[str]:
+        """Return the list of blocked product names from routing config."""
+        return self.routing.get("blocked_products", [])
 
 
 def _validate_and_build(raw: dict, project_root: Path) -> Config:
@@ -67,6 +81,11 @@ def _validate_and_build(raw: dict, project_root: Path) -> Config:
     pipeline.setdefault("cycle_interval", 30)
     pipeline["cycle_interval"] = int(pipeline["cycle_interval"])
 
+    # routing defaults
+    routing = raw.get("routing") or {}
+    routing.setdefault("priority_products", [])
+    routing.setdefault("blocked_products", [])
+
     return Config(
         company=company,
         products=products,
@@ -76,6 +95,7 @@ def _validate_and_build(raw: dict, project_root: Path) -> Config:
         notifications=raw.get("notifications") or {},
         dashboard=raw.get("dashboard") or {},
         voice=raw.get("voice") or {},
+        routing=routing,
     )
 
 
@@ -107,3 +127,25 @@ def load_config(project_root: Path | None = None) -> Config:
 
     raw = _expand_vars(config)
     return _validate_and_build(raw, project_root)
+
+
+def check_agent_routing(
+    config: Config,
+    product_name: str,
+    priority_backlog_empty: bool = False,
+) -> bool:
+    """Check whether an agent may be assigned to *product_name*.
+
+    Returns ``True`` when the assignment is allowed, ``False`` when it is
+    blocked.  A warning is logged when an agent targets a blocked product
+    while the priority backlog still has work remaining.
+    """
+    if product_name in config.blocked_products and not priority_backlog_empty:
+        logger.warning(
+            "Agent assignment to blocked product '%s' denied — "
+            "priority backlog is not empty (priority_products=%s)",
+            product_name,
+            config.priority_products,
+        )
+        return False
+    return True

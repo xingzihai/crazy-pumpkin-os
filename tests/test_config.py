@@ -22,6 +22,7 @@ _paths_mod = importlib.import_module("crazypumpkin.framework.paths")
 
 Config = _config_mod.Config
 load_config = _config_mod.load_config
+check_agent_routing = _config_mod.check_agent_routing
 get_project_root = _paths_mod.get_project_root
 resolve_path = _paths_mod.resolve_path
 
@@ -337,3 +338,97 @@ def test_full_config_roundtrip_from_example(tmp_path, monkeypatch):
 
     # Voice
     assert cfg.voice["enabled"] is False
+
+
+# -- routing / priority configuration -----------------------------------------
+
+
+def test_routing_defaults_empty(tmp_path):
+    """Config without routing section has empty priority and blocked lists."""
+    _write_config(tmp_path, _minimal_valid())
+    cfg = load_config(tmp_path)
+    assert cfg.priority_products == []
+    assert cfg.blocked_products == []
+
+
+def test_routing_priority_products(tmp_path):
+    """priority_products list is accessible from loaded config."""
+    data = _minimal_valid()
+    data["routing"] = {
+        "priority_products": ["crazy-pumpkin-os", "kassawat-framework"],
+    }
+    _write_config(tmp_path, data)
+    cfg = load_config(tmp_path)
+    assert cfg.priority_products == ["crazy-pumpkin-os", "kassawat-framework"]
+
+
+def test_routing_blocked_products(tmp_path):
+    """blocked_products list is accessible from loaded config."""
+    data = _minimal_valid()
+    data["routing"] = {
+        "blocked_products": ["Unsaid", "GeoLens", "AI Readiness", "KasTeAI"],
+    }
+    _write_config(tmp_path, data)
+    cfg = load_config(tmp_path)
+    assert cfg.blocked_products == ["Unsaid", "GeoLens", "AI Readiness", "KasTeAI"]
+
+
+def test_routing_full_config(tmp_path):
+    """Both priority and blocked products load correctly together."""
+    data = _minimal_valid()
+    data["routing"] = {
+        "priority_products": ["crazy-pumpkin-os", "kassawat-framework"],
+        "blocked_products": ["Unsaid", "GeoLens", "AI Readiness", "KasTeAI"],
+    }
+    _write_config(tmp_path, data)
+    cfg = load_config(tmp_path)
+    assert cfg.priority_products == ["crazy-pumpkin-os", "kassawat-framework"]
+    assert cfg.blocked_products == ["Unsaid", "GeoLens", "AI Readiness", "KasTeAI"]
+
+
+# -- check_agent_routing ------------------------------------------------------
+
+
+def test_check_agent_routing_allows_priority_product():
+    """Priority products are always allowed."""
+    cfg = Config(
+        routing={
+            "priority_products": ["crazy-pumpkin-os"],
+            "blocked_products": ["Unsaid"],
+        },
+    )
+    assert check_agent_routing(cfg, "crazy-pumpkin-os") is True
+
+
+def test_check_agent_routing_blocks_when_backlog_nonempty(caplog):
+    """Blocked product is denied when priority backlog is not empty."""
+    cfg = Config(
+        routing={
+            "priority_products": ["crazy-pumpkin-os"],
+            "blocked_products": ["Unsaid"],
+        },
+    )
+    assert check_agent_routing(cfg, "Unsaid", priority_backlog_empty=False) is False
+    assert "blocked product" in caplog.text.lower()
+
+
+def test_check_agent_routing_allows_blocked_when_backlog_empty():
+    """Blocked product is allowed when priority backlog is empty."""
+    cfg = Config(
+        routing={
+            "priority_products": ["crazy-pumpkin-os"],
+            "blocked_products": ["Unsaid"],
+        },
+    )
+    assert check_agent_routing(cfg, "Unsaid", priority_backlog_empty=True) is True
+
+
+def test_check_agent_routing_allows_unlisted_product():
+    """Products not in either list are allowed."""
+    cfg = Config(
+        routing={
+            "priority_products": ["crazy-pumpkin-os"],
+            "blocked_products": ["Unsaid"],
+        },
+    )
+    assert check_agent_routing(cfg, "SomeOtherProduct") is True
