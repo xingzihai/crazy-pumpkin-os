@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from crazypumpkin.framework.config import Config
 from crazypumpkin.framework.models import Task, TaskStatus
-from crazypumpkin.scheduler.scheduler import Scheduler, _STATE_FILENAME
+from crazypumpkin.scheduler.scheduler import Scheduler, _STATE_FILENAME, PRIORITY_PRODUCTS
 
 
 # ---------------------------------------------------------------------------
@@ -370,3 +370,225 @@ class TestCliRunOnce:
         args = parser.parse_args(["run", "--once"])
         assert args.once is True
         assert args.command == "run"
+
+
+# ---------------------------------------------------------------------------
+# Tests — priority routing defers non-priority products
+# ---------------------------------------------------------------------------
+
+
+class TestPriorityRouting:
+    """Scheduler defers non-priority products when priority backlog is non-empty."""
+
+    @mock.patch("crazypumpkin.agents.code_generator.safe_write_text")
+    @mock.patch("crazypumpkin.llm.registry.ProviderRegistry.call")
+    @mock.patch("crazypumpkin.llm.registry.ProviderRegistry.call_json")
+    def test_non_priority_deferred_when_priority_has_tasks(
+        self, mock_call_json, mock_call, mock_write, tmp_path
+    ):
+        """Non-priority product is deferred when a priority product has pending tasks."""
+        priority_ws = tmp_path / "products" / "crazy-pumpkin-os"
+        other_ws = tmp_path / "products" / "side-project"
+
+        # Seed a pending goal in the priority product
+        _seed_store_with_goal(priority_ws / "data", project_id="prio1")
+
+        mock_call_json.return_value = {
+            "tasks": [
+                {
+                    "title": "Priority task",
+                    "description": "Do priority work",
+                    "priority": 1,
+                    "acceptance_criteria": ["done"],
+                    "depends_on": [],
+                }
+            ]
+        }
+        mock_call.return_value = "```main.py\nprint('hi')\n```\n"
+
+        config = _make_config(
+            products=[
+                {"name": "crazy-pumpkin-os", "workspace": str(priority_ws)},
+                {"name": "side-project", "workspace": str(other_ws)},
+            ]
+        )
+        scheduler = Scheduler(config)
+        results = scheduler.run_once()
+
+        # Priority product processed normally
+        assert "crazy-pumpkin-os" in results
+        assert results["crazy-pumpkin-os"]["tasks_processed"] >= 1
+
+        # Non-priority product skipped
+        assert "side-project" in results
+        assert results["side-project"] == {"skipped": "priority_backlog_nonempty"}
+
+    @mock.patch("crazypumpkin.agents.code_generator.safe_write_text")
+    @mock.patch("crazypumpkin.llm.registry.ProviderRegistry.call")
+    @mock.patch("crazypumpkin.llm.registry.ProviderRegistry.call_json")
+    def test_non_priority_processed_when_priority_backlog_empty(
+        self, mock_call_json, mock_call, mock_write, tmp_path
+    ):
+        """Non-priority product is processed normally when priority backlog is empty."""
+        priority_ws = tmp_path / "products" / "crazy-pumpkin-os"
+        other_ws = tmp_path / "products" / "side-project"
+
+        # No pending goals in priority product (empty data dir)
+        (priority_ws / "data").mkdir(parents=True, exist_ok=True)
+        # Seed a goal in the non-priority product
+        _seed_store_with_goal(other_ws / "data", project_id="other1")
+
+        mock_call_json.return_value = {
+            "tasks": [
+                {
+                    "title": "Other task",
+                    "description": "Do other work",
+                    "priority": 1,
+                    "acceptance_criteria": ["done"],
+                    "depends_on": [],
+                }
+            ]
+        }
+        mock_call.return_value = "```main.py\nprint('hi')\n```\n"
+
+        config = _make_config(
+            products=[
+                {"name": "crazy-pumpkin-os", "workspace": str(priority_ws)},
+                {"name": "side-project", "workspace": str(other_ws)},
+            ]
+        )
+        scheduler = Scheduler(config)
+        results = scheduler.run_once()
+
+        # Non-priority product processed (not skipped)
+        assert "side-project" in results
+        assert "skipped" not in results["side-project"]
+        assert results["side-project"]["tasks_processed"] >= 1
+
+    def test_priority_products_constant(self):
+        """PRIORITY_PRODUCTS contains the expected product names."""
+        assert "crazy-pumpkin-os" in PRIORITY_PRODUCTS
+        assert "kassawat-framework" in PRIORITY_PRODUCTS
+
+    def test_has_priority_backlog_true_with_created_task(self, tmp_path):
+        """_has_priority_backlog returns True when a priority product store has a CREATED task."""
+        priority_ws = tmp_path / "products" / "crazy-pumpkin-os"
+        _seed_store_with_goal(priority_ws / "data", project_id="prio1")
+
+        config = _make_config(
+            products=[
+                {"name": "crazy-pumpkin-os", "workspace": str(priority_ws)},
+            ]
+        )
+        scheduler = Scheduler(config)
+        assert scheduler._has_priority_backlog() is True
+
+    def test_has_priority_backlog_false_with_no_created_tasks(self, tmp_path):
+        """_has_priority_backlog returns False when priority product stores have no CREATED tasks."""
+        priority_ws = tmp_path / "products" / "crazy-pumpkin-os"
+        # Create data dir with an empty store (no tasks)
+        data_dir = priority_ws / "data"
+        data_dir.mkdir(parents=True, exist_ok=True)
+        empty_state = {
+            "projects": {},
+            "tasks": {},
+            "reviews": {},
+            "approvals": {},
+            "proposals": {},
+            "agent_metrics": {},
+        }
+        (data_dir / "state.json").write_text(json.dumps(empty_state), encoding="utf-8")
+
+        config = _make_config(
+            products=[
+                {"name": "crazy-pumpkin-os", "workspace": str(priority_ws)},
+            ]
+        )
+        scheduler = Scheduler(config)
+        assert scheduler._has_priority_backlog() is False
+
+    @mock.patch("crazypumpkin.agents.code_generator.safe_write_text")
+    @mock.patch("crazypumpkin.llm.registry.ProviderRegistry.call")
+    @mock.patch("crazypumpkin.llm.registry.ProviderRegistry.call_json")
+    def test_run_once_skips_non_priority_when_priority_backlog_nonempty(
+        self, mock_call_json, mock_call, mock_write, tmp_path
+    ):
+        """run_once returns skipped result for non-priority product when priority backlog exists."""
+        priority_ws = tmp_path / "products" / "crazy-pumpkin-os"
+        non_priority_ws = tmp_path / "products" / "other-app"
+
+        _seed_store_with_goal(priority_ws / "data", project_id="prio1")
+        _seed_store_with_goal(non_priority_ws / "data", project_id="other1")
+
+        mock_call_json.return_value = {
+            "tasks": [
+                {
+                    "title": "Task",
+                    "description": "Work",
+                    "priority": 1,
+                    "acceptance_criteria": ["done"],
+                    "depends_on": [],
+                }
+            ]
+        }
+        mock_call.return_value = "```main.py\nprint('ok')\n```\n"
+
+        config = _make_config(
+            products=[
+                {"name": "crazy-pumpkin-os", "workspace": str(priority_ws)},
+                {"name": "other-app", "workspace": str(non_priority_ws)},
+            ]
+        )
+        scheduler = Scheduler(config)
+        results = scheduler.run_once()
+
+        assert results["other-app"] == {"skipped": "priority_backlog_nonempty"}
+
+    @mock.patch("crazypumpkin.agents.code_generator.safe_write_text")
+    @mock.patch("crazypumpkin.llm.registry.ProviderRegistry.call")
+    @mock.patch("crazypumpkin.llm.registry.ProviderRegistry.call_json")
+    def test_run_once_processes_all_products_when_no_priority_backlog(
+        self, mock_call_json, mock_call, mock_write, tmp_path
+    ):
+        """run_once calls _process_product for all products when no priority backlog exists."""
+        priority_ws = tmp_path / "products" / "crazy-pumpkin-os"
+        non_priority_ws = tmp_path / "products" / "other-app"
+
+        # Empty priority store (no CREATED tasks)
+        data_dir = priority_ws / "data"
+        data_dir.mkdir(parents=True, exist_ok=True)
+        empty_state = {
+            "projects": {},
+            "tasks": {},
+            "reviews": {},
+            "approvals": {},
+            "proposals": {},
+            "agent_metrics": {},
+        }
+        (data_dir / "state.json").write_text(json.dumps(empty_state), encoding="utf-8")
+        _seed_store_with_goal(non_priority_ws / "data", project_id="other1")
+
+        mock_call_json.return_value = {"tasks": []}
+        mock_call.return_value = ""
+
+        config = _make_config(
+            products=[
+                {"name": "crazy-pumpkin-os", "workspace": str(priority_ws)},
+                {"name": "other-app", "workspace": str(non_priority_ws)},
+            ]
+        )
+        scheduler = Scheduler(config)
+
+        processed_products = []
+        original_process = Scheduler._process_product
+
+        def tracking_process(self_sched, product):
+            processed_products.append(product.get("name"))
+            return original_process(self_sched, product)
+
+        with mock.patch.object(Scheduler, "_process_product", tracking_process):
+            results = scheduler.run_once()
+
+        assert "crazy-pumpkin-os" in processed_products
+        assert "other-app" in processed_products
+        assert "skipped" not in results.get("other-app", {})
