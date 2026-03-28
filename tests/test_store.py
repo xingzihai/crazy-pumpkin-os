@@ -357,3 +357,119 @@ class TestGoalAncestry:
         s2.load()
         loaded = s2.get_task("t1")
         assert loaded.goal_ancestry == []
+
+
+# ── Cycle Rejection Tracking ────────────────────────────────────────
+
+
+class TestCycleRejectionTracking:
+    def test_record_and_retrieve(self):
+        s = Store()
+        s.record_cycle_rejection("t1", "bad output", 1)
+        events = s.get_cycle_rejections()
+        assert len(events) == 1
+        assert events[0] == {"task_id": "t1", "message": "bad output", "cycle": 1}
+
+    def test_multiple_rejections(self):
+        s = Store()
+        s.record_cycle_rejection("t1", "bad output", 1)
+        s.record_cycle_rejection("t2", "invalid format", 1)
+        s.record_cycle_rejection("t1", "still bad", 2)
+        assert len(s.get_cycle_rejections()) == 3
+
+    def test_rejection_rate_single_cycle(self):
+        s = Store()
+        s.record_cycle_rejection("t1", "bad", 1)
+        s.record_cycle_rejection("t2", "bad", 1)
+        # 2 rejections across 2 distinct tasks → rate = 2/2 = 1.0
+        assert s.cycle_rejection_rate(1, 1) == 1.0
+
+    def test_rejection_rate_multiple_rejections_same_task(self):
+        s = Store()
+        s.record_cycle_rejection("t1", "bad", 1)
+        s.record_cycle_rejection("t1", "still bad", 1)
+        # 2 rejection events, 1 distinct task → rate = 2/1 = 2.0
+        assert s.cycle_rejection_rate(1, 1) == 2.0
+
+    def test_rejection_rate_no_events(self):
+        s = Store()
+        assert s.cycle_rejection_rate(1, 5) == 0.0
+
+    def test_rejection_rate_filters_by_cycle_range(self):
+        s = Store()
+        s.record_cycle_rejection("t1", "bad", 1)
+        s.record_cycle_rejection("t2", "bad", 3)
+        s.record_cycle_rejection("t3", "bad", 5)
+        # Only cycles 2-4 → just t2 in cycle 3
+        rate = s.cycle_rejection_rate(2, 4)
+        assert rate == 1.0
+
+    def test_rejection_rate_empty_range(self):
+        s = Store()
+        s.record_cycle_rejection("t1", "bad", 10)
+        assert s.cycle_rejection_rate(1, 5) == 0.0
+
+    def test_record_event_contains_task_id_and_message(self):
+        s = Store()
+        s.record_cycle_rejection("task-42", "schema validation failed", 7)
+        event = s.get_cycle_rejections()[0]
+        assert event["task_id"] == "task-42"
+        assert event["message"] == "schema validation failed"
+        assert event["cycle"] == 7
+
+    def test_rejection_rate_returns_float(self):
+        s = Store()
+        s.record_cycle_rejection("t1", "bad", 1)
+        s.record_cycle_rejection("t2", "bad", 1)
+        s.record_cycle_rejection("t3", "bad", 1)
+        # 3 rejections across 3 tasks → 1.0
+        rate = s.cycle_rejection_rate(1, 1)
+        assert isinstance(rate, float)
+        assert rate == 1.0
+
+    def test_rejection_rate_fractional(self):
+        """Multiple rejection events on some tasks produce a fractional rate."""
+        s = Store()
+        s.record_cycle_rejection("t1", "bad", 1)
+        s.record_cycle_rejection("t1", "still bad", 1)
+        s.record_cycle_rejection("t2", "bad", 1)
+        # 3 events / 2 distinct tasks = 1.5
+        rate = s.cycle_rejection_rate(1, 1)
+        assert abs(rate - 1.5) < 1e-9
+
+    def test_rejection_rate_zero_cycles(self):
+        """When no cycles have run (start > end or both 0), rate is 0.0."""
+        s = Store()
+        assert s.cycle_rejection_rate(0, 0) == 0.0
+
+    def test_rejection_rate_zero_cycles_with_data(self):
+        """Rejection events exist but none fall within cycle 0."""
+        s = Store()
+        s.record_cycle_rejection("t1", "bad", 1)
+        assert s.cycle_rejection_rate(0, 0) == 0.0
+
+    def test_rejection_rate_all_rejected(self):
+        """Every task in the range was rejected."""
+        s = Store()
+        for i in range(5):
+            s.record_cycle_rejection(f"t{i}", "rejected", cycle=1)
+        # 5 events / 5 tasks = 1.0
+        assert s.cycle_rejection_rate(1, 1) == 1.0
+
+    def test_rejection_rate_none_rejected(self):
+        """No rejection events recorded at all — rate is 0."""
+        s = Store()
+        assert s.cycle_rejection_rate(1, 10) == 0.0
+
+    def test_cycle_rejections_roundtrip(self, tmp_path):
+        s = Store(data_dir=tmp_path)
+        s.record_cycle_rejection("t1", "bad output", 1)
+        s.record_cycle_rejection("t2", "invalid", 2)
+        s.save()
+
+        s2 = Store(data_dir=tmp_path)
+        s2.load()
+        events = s2.get_cycle_rejections()
+        assert len(events) == 2
+        assert events[0]["task_id"] == "t1"
+        assert events[1]["cycle"] == 2
