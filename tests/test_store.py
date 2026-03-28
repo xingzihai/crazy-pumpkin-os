@@ -357,3 +357,94 @@ class TestGoalAncestry:
         s2.load()
         loaded = s2.get_task("t1")
         assert loaded.goal_ancestry == []
+
+
+# ── Post-approval worktree guard ──────────────────────────────────
+
+
+class TestPrepareApprovedTaskForPR:
+    def _make_approved_task(self, store, task_id="t1"):
+        """Helper: create a task and advance it to APPROVED status."""
+        t = Task(id=task_id, project_id="p1", title="Test task")
+        t.transition(TaskStatus.PLANNED, reason="planned")
+        t.transition(TaskStatus.ASSIGNED, reason="assigned")
+        t.transition(TaskStatus.IN_PROGRESS, reason="started")
+        t.transition(TaskStatus.SUBMITTED_FOR_REVIEW, reason="submitted")
+        t.transition(TaskStatus.APPROVED, reason="approved")
+        store.add_task(t)
+        return t
+
+    def test_ready_when_worktree_exists(self, tmp_path):
+        s = Store()
+        self._make_approved_task(s)
+        result = s.prepare_approved_task_for_pr("t1", tmp_path)
+        assert result["ready"] is True
+        assert result["reason"] == ""
+
+    def test_not_ready_when_worktree_missing(self, tmp_path):
+        s = Store()
+        self._make_approved_task(s)
+        missing = tmp_path / "nonexistent"
+        result = s.prepare_approved_task_for_pr("t1", missing)
+        assert result["ready"] is False
+        assert "worktree missing" in result["reason"]
+
+    def test_sync_failed_history_recorded(self, tmp_path):
+        s = Store()
+        t = self._make_approved_task(s)
+        missing = tmp_path / "nonexistent"
+        s.prepare_approved_task_for_pr("t1", missing)
+        assert any(h.get("event") == "sync_failed" for h in t.history)
+
+    def test_task_not_found(self):
+        s = Store()
+        result = s.prepare_approved_task_for_pr("missing", Path("/tmp"))
+        assert result["ready"] is False
+        assert "not found" in result["reason"]
+
+    def test_task_not_approved(self, tmp_path):
+        s = Store()
+        t = Task(id="t1", status=TaskStatus.CREATED)
+        s.add_task(t)
+        result = s.prepare_approved_task_for_pr("t1", tmp_path)
+        assert result["ready"] is False
+        assert "created" in result["reason"]
+
+    def test_recreate_callback_success(self, tmp_path):
+        s = Store()
+        self._make_approved_task(s)
+        missing = tmp_path / "recreated_wt"
+
+        def recreate(path):
+            path.mkdir(parents=True, exist_ok=True)
+            return True
+
+        result = s.prepare_approved_task_for_pr("t1", missing, recreate_callback=recreate)
+        assert result["ready"] is True
+
+    def test_recreate_callback_returns_false(self, tmp_path):
+        s = Store()
+        t = self._make_approved_task(s)
+        missing = tmp_path / "still_missing"
+
+        result = s.prepare_approved_task_for_pr(
+            "t1", missing, recreate_callback=lambda p: False,
+        )
+        assert result["ready"] is False
+        assert "worktree missing" in result["reason"]
+        assert any(h.get("event") == "sync_failed" for h in t.history)
+
+    def test_recreate_callback_raises(self, tmp_path):
+        s = Store()
+        t = self._make_approved_task(s)
+        missing = tmp_path / "boom"
+
+        def fail_recreate(path):
+            raise RuntimeError("git worktree add failed")
+
+        result = s.prepare_approved_task_for_pr(
+            "t1", missing, recreate_callback=fail_recreate,
+        )
+        assert result["ready"] is False
+        assert "recreate failed" in result["reason"]
+        assert any(h.get("event") == "sync_failed" for h in t.history)

@@ -18,6 +18,7 @@ from crazypumpkin.framework.models import (
     Project, ProjectStatus, ProposalStatus, ProposalType, Review,
     ReviewDecision, Task, TaskOutput, TaskStatus,
 )
+from crazypumpkin.framework.paths import WorktreePathError, validate_worktree_path
 
 
 def _to_dict(obj: Any) -> Any:
@@ -86,6 +87,86 @@ class Store:
 
     def pending_approvals(self) -> list[Approval]:
         return [a for a in self.approvals.values() if a.status.value == "pending"]
+
+    # ── Post-approval worktree guard ──
+
+    def prepare_approved_task_for_pr(
+        self,
+        task_id: str,
+        worktree_path: Path,
+        *,
+        recreate_callback: Any | None = None,
+    ) -> dict[str, Any]:
+        """Verify worktree state before git push / PR creation for an approved task.
+
+        Called after a task reaches APPROVED status and before any git operations
+        (push, PR creation) are attempted.
+
+        Args:
+            task_id: The task to prepare.
+            worktree_path: Path to the worktree that should contain the branch.
+            recreate_callback: Optional callable(worktree_path) that attempts to
+                recreate a missing worktree.  Should return True on success.
+
+        Returns a dict with:
+            ``"ready"`` (bool) — True if git operations may proceed.
+            ``"reason"`` (str) — Description when not ready.
+        """
+        task = self.get_task(task_id)
+        if task is None:
+            return {"ready": False, "reason": f"task {task_id} not found"}
+
+        if task.status != TaskStatus.APPROVED:
+            return {
+                "ready": False,
+                "reason": f"task {task_id} is {task.status.value}, expected approved",
+            }
+
+        resolved = Path(worktree_path)
+        try:
+            validate_worktree_path(resolved)
+        except WorktreePathError:
+            # Worktree is missing — try to recreate if callback provided
+            if recreate_callback is not None:
+                try:
+                    ok = recreate_callback(resolved)
+                except Exception as exc:
+                    reason = (
+                        f"worktree missing at {resolved} and recreate failed: {exc}"
+                    )
+                    task.history.append({
+                        "event": "sync_failed",
+                        "reason": reason,
+                        "timestamp": task.updated_at,
+                    })
+                    logger.error("PR sync failed for task %s: %s", task_id, reason)
+                    return {"ready": False, "reason": reason}
+
+                if ok:
+                    # Verify again after recreation
+                    try:
+                        validate_worktree_path(resolved)
+                    except WorktreePathError:
+                        ok = False
+
+                if ok:
+                    logger.info(
+                        "Recreated worktree at %s for task %s", resolved, task_id,
+                    )
+                    return {"ready": True, "reason": ""}
+
+            # Worktree absent and not recoverable
+            reason = f"worktree missing at {resolved}"
+            task.history.append({
+                "event": "sync_failed",
+                "reason": reason,
+                "timestamp": task.updated_at,
+            })
+            logger.error("PR sync failed for task %s: %s", task_id, reason)
+            return {"ready": False, "reason": reason}
+
+        # Worktree exists — ready for git push / PR creation
+        return {"ready": True, "reason": ""}
 
     # ── Proposals ──
 
