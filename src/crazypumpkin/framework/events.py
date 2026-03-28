@@ -146,6 +146,68 @@ class EventBus:
             events = [e for e in events if e.action == action]
         return events[-n:]
 
+    # ------------------------------------------------------------------
+    # sync_failed routing
+    # ------------------------------------------------------------------
+
+    def emit_sync_failed(
+        self,
+        task_id: str,
+        agent_id: str = "",
+        detail: str = "",
+        metadata: dict[str, Any] | None = None,
+    ) -> AuditEvent:
+        """Emit a pull_request.sync_failed event with the blocked task ID.
+
+        This is a convenience wrapper around :meth:`emit` that ensures the
+        ``task_id`` is always present in the event payload so that the
+        scheduler can route it to the ``framework_doctor`` agent.
+        """
+        meta = dict(metadata or {})
+        meta.setdefault("task_id", task_id)
+        return self.emit(
+            agent_id=agent_id,
+            action="pull_request.sync_failed",
+            entity_type="task",
+            entity_id=task_id,
+            detail=detail or f"PR sync failed for task {task_id}",
+            result="failure",
+            risk_level="high",
+            metadata=meta,
+        )
+
     @property
     def total_events(self) -> int:
         return len(self._log)
+
+
+# ── Framework-doctor routing ─────────────────────────────────────────
+
+SYNC_FAILED_ACTION = "pull_request.sync_failed"
+FRAMEWORK_DOCTOR_AGENT = "framework_doctor"
+
+
+def _framework_doctor_handler(event: AuditEvent) -> None:
+    """Default handler that logs a structured routing entry for the scheduler.
+
+    The scheduler reads these structured log entries to dispatch work to
+    the ``framework_doctor`` agent.
+    """
+    task_id = event.metadata.get("task_id", event.entity_id)
+    logger.info(
+        "route_to_agent=%s action=%s task_id=%s detail=%s",
+        FRAMEWORK_DOCTOR_AGENT,
+        event.action,
+        task_id,
+        event.detail[:120],
+    )
+
+
+def register_framework_doctor_routing(bus: EventBus) -> None:
+    """Subscribe the framework_doctor routing handler to sync_failed events.
+
+    Call this once during application bootstrap to ensure that every
+    ``pull_request.sync_failed`` event is routed to the framework_doctor
+    agent via a structured log entry the scheduler can act on.
+    """
+    bus.subscribe(SYNC_FAILED_ACTION, _framework_doctor_handler)
