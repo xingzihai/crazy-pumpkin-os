@@ -24,6 +24,7 @@ from crazypumpkin.llm.registry import ProviderRegistry
 logger = logging.getLogger("crazypumpkin.scheduler")
 
 _STATE_FILENAME = "scheduler_state.json"
+_MAX_PLANNED_BACKLOG = 50
 
 
 class Scheduler:
@@ -147,6 +148,18 @@ class Scheduler:
             t for t in store.tasks.values()
             if t.status == TaskStatus.CREATED
         ]
+
+        # Backlog-full guard: skip scheduling when planned tasks exceed threshold
+        planned_count = sum(
+            1 for t in store.tasks.values() if t.status == TaskStatus.PLANNED
+        )
+        if planned_count >= _MAX_PLANNED_BACKLOG:
+            logger.info(
+                "Backlog full (%d planned tasks >= %d); skipping cycle",
+                planned_count,
+                _MAX_PLANNED_BACKLOG,
+            )
+            return {"tasks_processed": 0, "skipped": "backlog_full"}
 
         tasks_processed = 0
 
