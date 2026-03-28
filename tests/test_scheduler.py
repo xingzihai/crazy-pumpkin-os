@@ -47,7 +47,7 @@ def _seed_store_with_goal(data_dir: Path, project_id: str = "proj1") -> None:
                 "description": "Implement a simple calculator app.",
                 "status": "created",
                 "assigned_to": "",
-                "priority": 3,
+                "priority": 1,
                 "dependencies": [],
                 "acceptance_criteria": ["Must add numbers"],
                 "output": None,
@@ -592,3 +592,96 @@ class TestPriorityRouting:
         assert "crazy-pumpkin-os" in processed_products
         assert "other-app" in processed_products
         assert "skipped" not in results.get("other-app", {})
+
+
+# ---------------------------------------------------------------------------
+# Tests — _has_priority_backlog unit tests
+# ---------------------------------------------------------------------------
+
+
+def _seed_store_with_task(data_dir: Path, *, status: str = "created", priority: int = 1) -> None:
+    """Write a state.json with one task having the given status and priority."""
+    task_id = "task1"
+    state = {
+        "projects": {},
+        "tasks": {
+            task_id: {
+                "id": task_id,
+                "project_id": "proj1",
+                "title": "Test task",
+                "description": "A test task.",
+                "status": status,
+                "assigned_to": "",
+                "priority": priority,
+                "dependencies": [],
+                "acceptance_criteria": ["Must work"],
+                "output": None,
+                "created_at": "2025-01-01T00:00:00+00:00",
+                "updated_at": "2025-01-01T00:00:00+00:00",
+                "history": [],
+                "blocked_by": "",
+            }
+        },
+        "reviews": {},
+        "approvals": {},
+        "proposals": {},
+        "agent_metrics": {},
+    }
+    data_dir.mkdir(parents=True, exist_ok=True)
+    (data_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
+
+
+class TestHasPriorityBacklog:
+    """Unit tests for Scheduler._has_priority_backlog."""
+
+    def test_returns_true_when_priority_task_exists(self, tmp_path):
+        """Returns True when a created, priority=1 task exists in crazy-pumpkin-os."""
+        ws = tmp_path / "products" / "crazy-pumpkin-os"
+        _seed_store_with_task(ws / "data", status="created", priority=1)
+
+        config = _make_config(
+            products=[{"name": "crazy-pumpkin-os", "workspace": str(ws)}]
+        )
+        scheduler = Scheduler(config)
+        assert scheduler._has_priority_backlog() is True
+
+    def test_returns_false_when_only_low_priority_tasks(self, tmp_path):
+        """Returns False when tasks exist but priority > 2."""
+        ws = tmp_path / "products" / "crazy-pumpkin-os"
+        _seed_store_with_task(ws / "data", status="created", priority=3)
+
+        config = _make_config(
+            products=[{"name": "crazy-pumpkin-os", "workspace": str(ws)}]
+        )
+        scheduler = Scheduler(config)
+        assert scheduler._has_priority_backlog() is False
+
+    def test_returns_false_when_no_matching_product_name(self, tmp_path):
+        """Returns False when config only has a non-matching product name."""
+        config = _make_config(
+            products=[{"name": "other-product", "workspace": str(tmp_path / "ws")}]
+        )
+        scheduler = Scheduler(config)
+        assert scheduler._has_priority_backlog() is False
+
+    def test_returns_false_when_no_created_tasks(self, tmp_path):
+        """Returns False when task exists but status is planned, not created."""
+        ws = tmp_path / "products" / "crazy-pumpkin-os"
+        _seed_store_with_task(ws / "data", status="planned", priority=1)
+
+        config = _make_config(
+            products=[{"name": "crazy-pumpkin-os", "workspace": str(ws)}]
+        )
+        scheduler = Scheduler(config)
+        assert scheduler._has_priority_backlog() is False
+
+    def test_priority_boundary_2_returns_true(self, tmp_path):
+        """Returns True when task has priority=2 (boundary of <= 2 check)."""
+        ws = tmp_path / "products" / "crazy-pumpkin-os"
+        _seed_store_with_task(ws / "data", status="created", priority=2)
+
+        config = _make_config(
+            products=[{"name": "crazy-pumpkin-os", "workspace": str(ws)}]
+        )
+        scheduler = Scheduler(config)
+        assert scheduler._has_priority_backlog() is True
