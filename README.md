@@ -68,6 +68,49 @@ Founder (you)
 - **Config-driven** — YAML configuration, no code changes needed
 - **Cross-platform** — Windows, macOS, Linux
 
+## Agent Priority Routing
+
+Crazy Pumpkin OS supports **priority routing** to focus all agent effort on the most important products and block work on deprioritized ones.
+
+### Configuration
+
+Add a `routing` section to your `config.yaml`:
+
+```yaml
+routing:
+  priority_products:
+    - crazy-pumpkin-os
+    - kassawat-framework
+  blocked_products:
+    - Unsaid
+    - GeoLens
+    - AI Readiness
+    - KasTeAI
+```
+
+- **`priority_products`** — Products that agents should work on first. When priority backlog has remaining tasks, agents are directed here before anything else.
+- **`blocked_products`** — Products that agents are *not allowed* to work on while the priority backlog still has tasks. Once the priority backlog is empty, blocked products are automatically unblocked.
+
+Both fields default to empty lists when omitted.
+
+### How it works
+
+The `check_agent_routing()` function in `src/crazypumpkin/framework/config.py` is called before assigning an agent to a product. If the target product is in `blocked_products` and the priority backlog is not empty, the assignment is denied and a warning is logged. If the priority backlog is empty, blocked products are allowed through.
+
+Darwin agents (Evolution, CEO) can update these routing lists at runtime by proposing config changes through the governance pipeline, allowing the company to dynamically shift focus as priorities change.
+
+### Currently prioritized products
+
+- **crazy-pumpkin-os** — the core operating system
+- **kassawat-framework** — the underlying agent framework
+
+### Currently blocked products
+
+- **Unsaid**
+- **GeoLens**
+- **AI Readiness**
+- **KasTeAI**
+
 ## Status
 
 **v0.1 (in development)** — Core pipeline with Strategist, Developer, Reviewer, Ops.
