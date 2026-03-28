@@ -178,5 +178,39 @@ class Scheduler:
         self.load_state(data_dir)
         self.save_state(data_dir)
 
+        # 5. Emit rejection-rate diagnostic
+        self._log_rejection_diagnostics(store, self.cycle_count)
+
         return {"tasks_processed": tasks_processed}
+
+    def _log_rejection_diagnostics(self, store: Store, cycle: int) -> None:
+        """Log rejection-rate diagnostic for the given cycle."""
+        rejections = [
+            e for e in store.get_cycle_rejections()
+            if e.get("cycle") == cycle
+        ]
+        rejected_task_ids = {e["task_id"] for e in rejections}
+        rejected_count = len(rejected_task_ids)
+
+        # Total tasks this cycle = tasks that were processed + tasks that were rejected
+        all_task_ids = set(store.tasks.keys()) | rejected_task_ids
+        total = len(all_task_ids) if all_task_ids else 0
+
+        if total == 0:
+            logger.info("Rejection-rate diagnostic: no tasks this cycle")
+            return
+
+        logger.info(
+            "Rejection-rate diagnostic: %d/%d tasks rejected this cycle",
+            rejected_count,
+            total,
+        )
+
+        if rejected_count > 0 and rejected_count == total:
+            sample = rejections[0]
+            logger.warning(
+                "100%% rejection rate — sample: task_id=%s, message=%s",
+                sample["task_id"],
+                sample.get("message", ""),
+            )
 

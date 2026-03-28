@@ -370,3 +370,96 @@ class TestCliRunOnce:
         args = parser.parse_args(["run", "--once"])
         assert args.once is True
         assert args.command == "run"
+
+
+# ---------------------------------------------------------------------------
+# Tests — rejection-rate diagnostic logging
+# ---------------------------------------------------------------------------
+
+
+class TestRejectionDiagnosticLog:
+    """_log_rejection_diagnostics emits correct log messages."""
+
+    @mock.patch("crazypumpkin.agents.code_generator.safe_write_text")
+    @mock.patch("crazypumpkin.llm.registry.ProviderRegistry.call")
+    @mock.patch("crazypumpkin.llm.registry.ProviderRegistry.call_json")
+    def test_logs_rejection_rate(
+        self, mock_call_json, mock_call, mock_write, tmp_path, caplog
+    ):
+        """After a cycle, scheduler logs the rejection rate."""
+        workspace = tmp_path / "products" / "myapp"
+        data_dir = workspace / "data"
+        _seed_store_with_goal(data_dir, project_id="proj1")
+
+        mock_call_json.return_value = {"tasks": []}
+        mock_call.return_value = ""
+
+        config = _make_config(
+            products=[{"name": "MyApp", "workspace": str(workspace)}]
+        )
+        scheduler = Scheduler(config)
+        with caplog.at_level(logging.INFO, logger="crazypumpkin.scheduler"):
+            scheduler.run_once()
+
+        assert any(
+            "Rejection-rate diagnostic" in record.message
+            for record in caplog.records
+        ), f"Expected rejection-rate log; got: {[r.message for r in caplog.records]}"
+
+    def test_logs_100_percent_rejection_with_sample(self, tmp_path, caplog):
+        """When all tasks are rejected, log includes a sample task ID and message."""
+        from crazypumpkin.framework.store import Store
+
+        data_dir = tmp_path / "data"
+        data_dir.mkdir(parents=True, exist_ok=True)
+        store = Store(data_dir=data_dir)
+        store.record_cycle_rejection("task-abc", "validation failed", cycle=1)
+        store.record_cycle_rejection("task-def", "lint error", cycle=1)
+
+        config = _make_config()
+        scheduler = Scheduler(config)
+        scheduler.cycle_count = 1
+
+        # Remove all tasks from store so total == rejected count (100%)
+        store.tasks.clear()
+
+        with caplog.at_level(logging.INFO, logger="crazypumpkin.scheduler"):
+            scheduler._log_rejection_diagnostics(store, cycle=1)
+
+        info_msgs = [r.message for r in caplog.records if r.levelno == logging.INFO]
+        warn_msgs = [r.message for r in caplog.records if r.levelno == logging.WARNING]
+
+        assert any("2/2 tasks rejected" in m for m in info_msgs), (
+            f"Expected '2/2 tasks rejected'; got: {info_msgs}"
+        )
+        assert any("100%" in m and "task-abc" in m for m in warn_msgs), (
+            f"Expected 100% warning with task ID; got: {warn_msgs}"
+        )
+
+    def test_logs_partial_rejection_rate(self, tmp_path, caplog):
+        """When some but not all tasks are rejected, log shows correct fraction."""
+        from crazypumpkin.framework.store import Store
+        from crazypumpkin.framework.models import Task
+
+        data_dir = tmp_path / "data"
+        data_dir.mkdir(parents=True, exist_ok=True)
+        store = Store(data_dir=data_dir)
+
+        # One rejection, two tasks in store
+        store.record_cycle_rejection("task-fail", "bad output", cycle=2)
+        store.add_task(Task(id="task-fail", project_id="p1", title="Fail"))
+        store.add_task(Task(id="task-ok", project_id="p1", title="OK"))
+
+        config = _make_config()
+        scheduler = Scheduler(config)
+
+        with caplog.at_level(logging.INFO, logger="crazypumpkin.scheduler"):
+            scheduler._log_rejection_diagnostics(store, cycle=2)
+
+        info_msgs = [r.message for r in caplog.records if r.levelno == logging.INFO]
+        assert any("1/2 tasks rejected" in m for m in info_msgs), (
+            f"Expected '1/2 tasks rejected'; got: {info_msgs}"
+        )
+        # Should NOT log the 100% warning
+        warn_msgs = [r.message for r in caplog.records if r.levelno == logging.WARNING]
+        assert not any("100%" in m for m in warn_msgs)
