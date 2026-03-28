@@ -155,3 +155,55 @@ class TestCodeGeneratorAgentModelConfig:
         """When config.model is 'sonnet', AnthropicProvider resolves it to claude-sonnet-4-6."""
         from crazypumpkin.llm.anthropic_api import MODEL_ALIASES
         assert MODEL_ALIASES["sonnet"] == "claude-sonnet-4-6"
+
+
+# ---------------------------------------------------------------------------
+# Priority routing in agent description
+# ---------------------------------------------------------------------------
+
+
+class TestPriorityRoutingDescription:
+    """description property reflects priority routing constraints."""
+
+    def test_description_without_priority(self):
+        agent_model = Agent(name="a", role=AgentRole.EXECUTION, description="General agent")
+        registry = mock.MagicMock()
+        agent = CodeGeneratorAgent(agent_model, registry)
+        assert agent.description == "General agent"
+
+    def test_description_with_priority_products(self):
+        agent_model = Agent(name="a", role=AgentRole.EXECUTION, description="General agent")
+        registry = mock.MagicMock()
+        agent = CodeGeneratorAgent(agent_model, registry)
+        agent.set_priority_routing(["Crazy Pumpkin OS", "HQ"])
+        assert agent.description == "General agent (Priority: Crazy Pumpkin OS & HQ only)"
+
+    def test_description_reverts_when_priority_cleared(self):
+        agent_model = Agent(name="a", role=AgentRole.EXECUTION, description="General agent")
+        registry = mock.MagicMock()
+        agent = CodeGeneratorAgent(agent_model, registry)
+        agent.set_priority_routing(["Crazy Pumpkin OS"])
+        assert "(Priority:" in agent.description
+        agent.set_priority_routing([])
+        assert agent.description == "General agent"
+
+    def test_description_empty_base_with_priority(self):
+        agent_model = Agent(name="a", role=AgentRole.EXECUTION, description="")
+        registry = mock.MagicMock()
+        agent = CodeGeneratorAgent(agent_model, registry)
+        agent.set_priority_routing(["Crazy Pumpkin OS"])
+        assert agent.description == "(Priority: Crazy Pumpkin OS only)"
+
+    def test_description_single_priority_product(self):
+        agent_model = Agent(name="a", role=AgentRole.EXECUTION, description="Dev agent")
+        registry = mock.MagicMock()
+        agent = CodeGeneratorAgent(agent_model, registry)
+        agent.set_priority_routing(["HQ"])
+        assert agent.description == "Dev agent (Priority: HQ only)"
+
+    def test_set_priority_routing_does_not_alter_base_description(self):
+        agent_model = Agent(name="a", role=AgentRole.EXECUTION, description="Original")
+        registry = mock.MagicMock()
+        agent = CodeGeneratorAgent(agent_model, registry)
+        agent.set_priority_routing(["X"])
+        assert agent.agent.description == "Original"
