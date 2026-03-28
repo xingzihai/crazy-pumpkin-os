@@ -421,7 +421,7 @@ class TestPriorityRouting:
 
         # Non-priority product skipped
         assert "side-project" in results
-        assert results["side-project"] == {"skipped": "priority_backlog_nonempty"}
+        assert results["side-project"] == {"skipped": "priority backlog non-empty"}
 
     @mock.patch("crazypumpkin.agents.code_generator.safe_write_text")
     @mock.patch("crazypumpkin.llm.registry.ProviderRegistry.call")
@@ -542,7 +542,7 @@ class TestPriorityRouting:
         scheduler = Scheduler(config)
         results = scheduler.run_once()
 
-        assert results["other-app"] == {"skipped": "priority_backlog_nonempty"}
+        assert results["other-app"] == {"skipped": "priority backlog non-empty"}
 
     @mock.patch("crazypumpkin.agents.code_generator.safe_write_text")
     @mock.patch("crazypumpkin.llm.registry.ProviderRegistry.call")
@@ -682,6 +682,60 @@ class TestHasPriorityBacklog:
 
         config = _make_config(
             products=[{"name": "crazy-pumpkin-os", "workspace": str(ws)}]
+        )
+        scheduler = Scheduler(config)
+        assert scheduler._has_priority_backlog() is True
+
+    def test_returns_false_when_no_products(self, tmp_path):
+        """Returns False when config has no products."""
+        config = _make_config(products=[])
+        scheduler = Scheduler(config)
+        assert scheduler._has_priority_backlog() is False
+
+    def test_returns_false_when_store_has_no_tasks(self, tmp_path):
+        """Returns False when a product's store has no tasks."""
+        ws = tmp_path / "products" / "crazy-pumpkin-os"
+        data_dir = ws / "data"
+        data_dir.mkdir(parents=True, exist_ok=True)
+        empty_state = {
+            "projects": {},
+            "tasks": {},
+            "reviews": {},
+            "approvals": {},
+            "proposals": {},
+            "agent_metrics": {},
+        }
+        (data_dir / "state.json").write_text(json.dumps(empty_state), encoding="utf-8")
+
+        config = _make_config(
+            products=[{"name": "crazy-pumpkin-os", "workspace": str(ws)}]
+        )
+        scheduler = Scheduler(config)
+        assert scheduler._has_priority_backlog() is False
+
+    def test_returns_true_when_one_product_qualifies_another_does_not(self, tmp_path):
+        """Returns True when one product has no qualifying tasks but another does."""
+        ws_empty = tmp_path / "products" / "app-a"
+        data_dir_empty = ws_empty / "data"
+        data_dir_empty.mkdir(parents=True, exist_ok=True)
+        empty_state = {
+            "projects": {},
+            "tasks": {},
+            "reviews": {},
+            "approvals": {},
+            "proposals": {},
+            "agent_metrics": {},
+        }
+        (data_dir_empty / "state.json").write_text(json.dumps(empty_state), encoding="utf-8")
+
+        ws_priority = tmp_path / "products" / "app-b"
+        _seed_store_with_task(ws_priority / "data", status="created", priority=1)
+
+        config = _make_config(
+            products=[
+                {"name": "app-a", "workspace": str(ws_empty)},
+                {"name": "app-b", "workspace": str(ws_priority)},
+            ]
         )
         scheduler = Scheduler(config)
         assert scheduler._has_priority_backlog() is True
