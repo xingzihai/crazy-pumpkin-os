@@ -224,6 +224,46 @@ class TestTask:
         with pytest.raises(ValueError, match="Cannot transition"):
             t.transition(TaskStatus.COMPLETED)
 
+    def test_redundant_completed_transition_is_noop(self):
+        t = Task(status=TaskStatus.COMPLETED)
+        t.transition(TaskStatus.COMPLETED)
+        assert t.status == TaskStatus.COMPLETED
+        assert t.history == []
+
+    def test_redundant_archived_transition_is_noop(self):
+        t = Task(status=TaskStatus.ARCHIVED)
+        t.transition(TaskStatus.ARCHIVED)
+        assert t.status == TaskStatus.ARCHIVED
+        assert t.history == []
+
+    def test_redundant_cancelled_transition_is_noop(self):
+        t = Task(status=TaskStatus.CANCELLED)
+        t.transition(TaskStatus.CANCELLED)
+        assert t.status == TaskStatus.CANCELLED
+        assert t.history == []
+
+    def test_terminal_noop_preserves_existing_history(self):
+        """History length must not change when a terminal no-op fires."""
+        for terminal in (TaskStatus.COMPLETED, TaskStatus.ARCHIVED, TaskStatus.CANCELLED):
+            t = Task(status=terminal)
+            # Seed history as if a prior transition occurred.
+            t.history.append({"from": "created", "to": terminal.value, "reason": "init", "timestamp": ""})
+            before = len(t.history)
+            t.transition(terminal)
+            assert len(t.history) == before
+            assert t.status == terminal
+
+    def test_invalid_non_terminal_to_terminal_raises(self):
+        """Genuinely invalid jumps (e.g., in_progress → completed) must still raise."""
+        t = Task(status=TaskStatus.IN_PROGRESS)
+        with pytest.raises(ValueError, match="Cannot transition"):
+            t.transition(TaskStatus.COMPLETED)
+
+    def test_non_terminal_self_transition_still_raises(self):
+        t = Task(status=TaskStatus.IN_PROGRESS)
+        with pytest.raises(ValueError, match="Cannot transition"):
+            t.transition(TaskStatus.IN_PROGRESS)
+
 
 class TestProject:
     def test_defaults(self):
