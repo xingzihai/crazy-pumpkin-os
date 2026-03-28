@@ -11,7 +11,8 @@ import pytest
 # Ensure src/ is importable when the package is not installed
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from crazypumpkin.framework.subprocess_util import run
+from crazypumpkin.framework.paths import WorktreePathError
+from crazypumpkin.framework.subprocess_util import run, run_git
 
 
 def test_run_returns_completed_process():
@@ -71,3 +72,65 @@ def test_run_does_not_override_explicit_creationflags():
         run(["echo", "hi"], creationflags=0)
         _, kwargs = mocked.call_args
         assert kwargs.get("creationflags") == 0
+
+
+# ── run_git tests ────────────────────────────────────────────────────
+
+
+def test_run_git_raises_on_missing_cwd(tmp_path):
+    """run_git() raises WorktreePathError when cwd does not exist."""
+    missing = tmp_path / "does_not_exist"
+    with pytest.raises(WorktreePathError, match="does not exist"):
+        run_git([sys.executable, "-c", "pass"], cwd=str(missing))
+
+
+def test_run_git_raises_on_file_cwd(tmp_path):
+    """run_git() raises WorktreePathError when cwd is a file, not a directory."""
+    f = tmp_path / "afile.txt"
+    f.write_text("x")
+    with pytest.raises(WorktreePathError, match="not a directory"):
+        run_git([sys.executable, "-c", "pass"], cwd=str(f))
+
+
+def test_run_git_succeeds_with_valid_cwd(tmp_path):
+    """run_git() runs the command when cwd is a valid directory."""
+    result = run_git(
+        [sys.executable, "-c", "print('ok')"],
+        cwd=str(tmp_path),
+    )
+    assert result.returncode == 0
+    assert result.stdout.strip() == "ok"
+
+
+def test_run_git_cleans_stale_lock(tmp_path):
+    """run_git() removes stale index.lock before running the command."""
+    import time as _time
+
+    git_dir = tmp_path / ".git"
+    git_dir.mkdir()
+    lock = git_dir / "index.lock"
+    lock.write_text("")
+    old_time = _time.time() - 600
+    os.utime(str(lock), (old_time, old_time))
+
+    result = run_git(
+        [sys.executable, "-c", "print('done')"],
+        cwd=str(tmp_path),
+    )
+    assert result.returncode == 0
+    assert not lock.exists()
+
+
+def test_run_git_keeps_fresh_lock(tmp_path):
+    """run_git() does not remove a fresh (non-stale) index.lock."""
+    git_dir = tmp_path / ".git"
+    git_dir.mkdir()
+    lock = git_dir / "index.lock"
+    lock.write_text("")
+
+    result = run_git(
+        [sys.executable, "-c", "print('done')"],
+        cwd=str(tmp_path),
+    )
+    assert result.returncode == 0
+    assert lock.exists()
