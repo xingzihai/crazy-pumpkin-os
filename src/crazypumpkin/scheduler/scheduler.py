@@ -24,6 +24,12 @@ from crazypumpkin.llm.registry import ProviderRegistry
 logger = logging.getLogger("crazypumpkin.scheduler")
 
 _STATE_FILENAME = "scheduler_state.json"
+BACKLOG_THRESHOLD = 50
+
+
+def _is_ceo(agent: Agent) -> bool:
+    """Return True if *agent* is the CEO and should bypass backlog checks."""
+    return agent.role == AgentRole.CEO or agent.name == "Victor"
 
 
 class Scheduler:
@@ -151,6 +157,20 @@ class Scheduler:
         tasks_processed = 0
 
         for goal in pending_goals:
+            # Skip when the backlog is full — unless the agent is the CEO.
+            planned_count = sum(
+                1 for t in store.tasks.values()
+                if t.status == TaskStatus.PLANNED
+            )
+            if planned_count >= BACKLOG_THRESHOLD and not _is_ceo(strategy_agent_model):
+                logger.info(
+                    "Skipping %s: backlog full (%d planned >= %d threshold)",
+                    strategy_agent_model.name,
+                    planned_count,
+                    BACKLOG_THRESHOLD,
+                )
+                continue
+
             # 2. Invoke StrategyAgent to decompose goal into developer tasks
             context: dict[str, Any] = {"workspace": str(workspace)}
             strategy_output = strategy_agent.execute(goal, context)
