@@ -77,6 +77,10 @@ class TestTaskStatus:
         assert TaskStatus.ESCALATED.value == "escalated"
         assert TaskStatus.COMPLETED.value == "completed"
         assert TaskStatus.ARCHIVED.value == "archived"
+        assert TaskStatus.CANCELLED.value == "cancelled"
+
+    def test_cancelled_from_string(self):
+        assert TaskStatus("cancelled") is TaskStatus.CANCELLED
 
     def test_all_statuses_in_transitions(self):
         for status in TaskStatus:
@@ -223,6 +227,34 @@ class TestTask:
         t = Task(status=TaskStatus.CREATED)
         with pytest.raises(ValueError, match="Cannot transition"):
             t.transition(TaskStatus.COMPLETED)
+
+    def test_transition_planned_to_cancelled(self):
+        """PLANNED -> CANCELLED succeeds and records history."""
+        t = Task(status=TaskStatus.PLANNED)
+        t.transition(TaskStatus.CANCELLED, reason="budget cut")
+        assert t.status is TaskStatus.CANCELLED
+        assert len(t.history) == 1
+        assert t.history[0]["from"] == "planned"
+        assert t.history[0]["to"] == "cancelled"
+        assert t.history[0]["reason"] == "budget cut"
+
+    @pytest.mark.parametrize("status", [
+        TaskStatus.CREATED,
+        TaskStatus.ASSIGNED,
+        TaskStatus.IN_PROGRESS,
+        TaskStatus.SUBMITTED_FOR_REVIEW,
+        TaskStatus.APPROVED,
+        TaskStatus.REJECTED,
+        TaskStatus.ESCALATED,
+        TaskStatus.COMPLETED,
+        TaskStatus.ARCHIVED,
+        TaskStatus.CANCELLED,
+    ])
+    def test_transition_to_cancelled_from_non_planned_raises(self, status):
+        """Only PLANNED tasks may transition to CANCELLED."""
+        t = Task(status=status)
+        with pytest.raises(ValueError, match="Cannot transition"):
+            t.transition(TaskStatus.CANCELLED)
 
 
 class TestProject:
